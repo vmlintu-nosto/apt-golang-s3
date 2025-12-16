@@ -146,8 +146,11 @@ func New(logger *log.Logger) *Method {
 // Messages to be processed before exiting.
 func (method *Method) Run() {
 	method.flushCapabilities()
-	go method.readInput(os.Stdin)
+	// Start processing goroutine first so messages are handled as they arrive.
 	go method.processMessages()
+	// Read input synchronously to ensure all wg.Add calls happen before Wait.
+	method.readInput(os.Stdin)
+	// Wait only after input reading (and Add calls) are complete.
 	method.wg.Wait()
 }
 
@@ -185,6 +188,8 @@ func (method *Method) readInput(input io.Reader) {
 		}
 	}
 	method.wg.Done()
+	// Signal no more messages will be sent.
+	close(method.msgChan)
 }
 
 func capabilities() *message.Message {
@@ -200,8 +205,7 @@ func capabilities() *message.Message {
 // processMessages loops over the channel of Messages
 // and starts a goroutine to process each Message.
 func (method *Method) processMessages() {
-	for {
-		bytes := <-method.msgChan
+	for bytes := range method.msgChan {
 		go method.handleBytes(bytes)
 	}
 }
@@ -217,6 +221,9 @@ func (method *Method) handleBytes(b []byte) {
 	} else if msg.Header.Status == headerCodeConfiguration {
 		// Configuration message
 		method.configure(msg)
+	} else {
+		// Unknown message type; avoid leaking WaitGroup count.
+		method.wg.Done()
 	}
 }
 
